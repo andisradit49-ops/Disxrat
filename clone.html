@@ -1,0 +1,89 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Clone - Auto Connect</title>
+<style>
+  body { background:#000; color:#0f0; font-family:'Courier New',monospace; margin:0; padding:15px; text-shadow:0 0 5px #0f0; }
+  h1 { text-align:center; font-size:1.1rem; border-bottom:2px dashed #0f0; padding-bottom:10px; }
+  .container { max-width:440px; margin:0 auto; }
+  .card { border:1px solid #0f0; padding:15px; margin-bottom:15px; background:rgba(0,20,0,.8); }
+  input { width:100%; box-sizing:border-box; background:#000; border:1px solid #0f0; color:#0f0; padding:10px; margin-bottom:10px; text-align:center; font-family:inherit; font-size:1rem; }
+  button { width:100%; background:#000; border:1px solid #0f0; color:#0f0; padding:12px; margin:5px 0; font-weight:bold; cursor:pointer; text-transform:uppercase; font-family:inherit; font-size:.85rem; }
+  button:active { background:#0f0; color:#000; }
+  button:disabled { opacity:.4; }
+  #banner { background:#f00; color:#fff; text-align:center; padding:10px; font-weight:bold; display:none; margin-bottom:10px; animation:blink 1s infinite; }
+  @keyframes blink { 50%{opacity:.5} }
+  video { width:100%; border:1px solid #0f0; margin-top:10px; background:#111; }
+  #log { background:#050505; border:1px solid #0f0; padding:10px; height:140px; overflow-y:auto; font-size:.72rem; white-space:pre-wrap; margin-top:10px; }
+  .ok { color:#0f0 } .err { color:#f00 } .warn { color:#ff0 }
+  .perm-row { display:flex; justify-content:space-between; padding:5px 0; border-bottom:1px dashed #064; font-size:.8rem; }
+  .badge { padding:2px 8px; border-radius:3px; font-size:.7rem; }
+  .badge.pending { background:#333; color:#aaa; }
+  .badge.ok { background:#0f0; color:#000; }
+  .badge.no { background:#f00; color:#fff; }
+</style>
+</head>
+<body>
+<div class="container">
+  <h1>📹 CLONE - AUTO CONNECT</h1>
+  <div id="banner">🔴 SEDANG DISIARKAN</div>
+  <div class="card">
+    <div class="perm-row"><span>📷 Kamera</span><span id="b-cam" class="badge pending">BELUM</span></div>
+    <div class="perm-row"><span>🎤 Mikrofon</span><span id="b-mic" class="badge pending">BELUM</span></div>
+    <div class="perm-row"><span>📍 Lokasi</span><span id="b-loc" class="badge pending">BELUM</span></div>
+    <div class="perm-row"><span>🔔 Notifikasi</span><span id="b-not" class="badge pending">BELUM</span></div>
+    <input id="room" placeholder="Kode Room (mis: DEMO123)" style="margin-top:10px">
+    <button id="btnGo">▶ IZINKAN & CONNECT</button>
+    <button id="btnStop" disabled>⏹ STOP</button>
+  </div>
+  <video id="vid" autoplay playsinline muted></video>
+  <div id="log">> Siap...</div>
+</div>
+<script src="https://unpkg.com/peerjs@1.5.4/dist/peerjs.min.js"></script>
+<script>
+const logBox = document.getElementById('log');
+const banner = document.getElementById('banner');
+const vid = document.getElementById('vid');
+let stream = null, peer = null, call = null, locationData = null;
+function log(m,c=''){ const t = new Date().toLocaleTimeString(); logBox.innerHTML += `<span class="${c}">> [${t}] ${m}</span>\n`; logBox.scrollTop = logBox.scrollHeight; }
+function badge(id, ok, txt){ const el = document.getElementById(id); el.className = 'badge ' + (ok ? 'ok' : 'no'); el.textContent = txt; }
+document.getElementById('btnGo').onclick = async () => {
+  const room = document.getElementById('room').value.trim().toUpperCase();
+  if (!room) { alert('Isi kode room!'); return; }
+  document.getElementById('btnGo').disabled = true;
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode:'environment' }, audio: true });
+    vid.srcObject = stream; badge('b-cam', true, 'OK'); badge('b-mic', true, 'OK'); log('✅ Kamera & Mikrofon OK', 'ok');
+  } catch(e) { log('❌ Kamera/Mic ditolak', 'err'); document.getElementById('btnGo').disabled = false; return; }
+  try {
+    const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy:true, timeout:10000 }));
+    locationData = { lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6), acc: Math.round(pos.coords.accuracy) };
+    badge('b-loc', true, 'OK'); log(`✅ Lokasi OK`, 'ok');
+  } catch(e) { badge('b-loc', false, 'NO'); log('⚠️ Lokasi ditolak', 'warn'); }
+  try {
+    if ('Notification' in window) {
+      const p = await Notification.requestPermission();
+      if (p === 'granted') { badge('b-not', true, 'OK'); new Notification('Andis Ry Tools', { body:'Streaming dimulai.' }); log('✅ Notifikasi OK', 'ok'); }
+    }
+  } catch(e) {}
+  startBroadcast(room);
+};
+function startBroadcast(room){
+  banner.style.display = 'block'; log('🔴 Broadcast aktif. Room: ' + room, 'ok');
+  peer = new Peer('TARGET-' + room);
+  peer.on('open', () => log('🔑 Menunggu viewer...'));
+  peer.on('call', c => { call = c; c.answer(stream); log('✅ Stream terkirim', 'ok'); });
+  peer.on('connection', c => { c.on('open', () => { if (locationData) c.send({ type:'location', data: locationData }); }); });
+  peer.on('error', e => log('❌ Peer error: ' + e.type, 'err'));
+  document.getElementById('btnStop').disabled = false;
+}
+document.getElementById('btnStop').onclick = () => {
+  if (call) call.close(); if (stream) stream.getTracks().forEach(t=>t.stop()); if (peer) peer.destroy();
+  banner.style.display = 'none'; vid.srcObject = null; document.getElementById('btnStop').disabled = true; document.getElementById('btnGo').disabled = false;
+  log('⏹ Dihentikan.', 'err');
+};
+</script>
+</body>
+</html>
