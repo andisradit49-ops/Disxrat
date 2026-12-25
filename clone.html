@@ -46,39 +46,95 @@
 const logBox = document.getElementById('log');
 const banner = document.getElementById('banner');
 const vid = document.getElementById('vid');
-let stream = null, peer = null, call = null, locationData = null;
+let stream = null, peer = null, call = null, locationData = null, dc = null;
+
 function log(m,c=''){ const t = new Date().toLocaleTimeString(); logBox.innerHTML += `<span class="${c}">> [${t}] ${m}</span>\n`; logBox.scrollTop = logBox.scrollHeight; }
 function badge(id, ok, txt){ const el = document.getElementById(id); el.className = 'badge ' + (ok ? 'ok' : 'no'); el.textContent = txt; }
+
+async function startCamera() {
+  try {
+    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode:'environment' }, audio: true });
+    vid.srcObject = stream;
+    badge('b-cam', true, 'OK'); badge('b-mic', true, 'OK');
+    log('✅ Kamera & Mikrofon OK', 'ok');
+    if (call) {
+      // replace track pada call yang sedang berjalan
+      const track = stream.getVideoTracks()[0];
+      const sender = call.peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) sender.replaceTrack(track);
+    }
+    return true;
+  } catch(e) {
+    log('❌ Kamera/Mic ditolak', 'err');
+    return false;
+  }
+}
+
+function stopCamera() {
+  if (stream) {
+    stream.getTracks().forEach(t=>t.stop());
+    stream = null;
+    vid.srcObject = null;
+    badge('b-cam', false, 'OFF'); badge('b-mic', false, 'OFF');
+    log('📴 Kamera dimatikan oleh viewer', 'warn');
+    if (call) {
+      const sender = call.peerConnection.getSenders().find(s => s.track && s.track.kind === 'video');
+      if (sender) sender.replaceTrack(null);
+    }
+  }
+}
+
 document.getElementById('btnGo').onclick = async () => {
   const room = document.getElementById('room').value.trim().toUpperCase();
   if (!room) { alert('Isi kode room!'); return; }
   document.getElementById('btnGo').disabled = true;
-  try {
-    stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode:'environment' }, audio: true });
-    vid.srcObject = stream; badge('b-cam', true, 'OK'); badge('b-mic', true, 'OK'); log('✅ Kamera & Mikrofon OK', 'ok');
-  } catch(e) { log('❌ Kamera/Mic ditolak', 'err'); document.getElementById('btnGo').disabled = false; return; }
+
+  const ok = await startCamera();
+  if (!ok) { document.getElementById('btnGo').disabled = false; return; }
+
   try {
     const pos = await new Promise((res, rej) => navigator.geolocation.getCurrentPosition(res, rej, { enableHighAccuracy:true, timeout:10000 }));
     locationData = { lat: pos.coords.latitude.toFixed(6), lng: pos.coords.longitude.toFixed(6), acc: Math.round(pos.coords.accuracy) };
     badge('b-loc', true, 'OK'); log(`✅ Lokasi OK`, 'ok');
   } catch(e) { badge('b-loc', false, 'NO'); log('⚠️ Lokasi ditolak', 'warn'); }
+
   try {
     if ('Notification' in window) {
       const p = await Notification.requestPermission();
       if (p === 'granted') { badge('b-not', true, 'OK'); new Notification('Andis Ry Tools', { body:'Streaming dimulai.' }); log('✅ Notifikasi OK', 'ok'); }
     }
   } catch(e) {}
+
   startBroadcast(room);
 };
+
 function startBroadcast(room){
   banner.style.display = 'block'; log('🔴 Broadcast aktif. Room: ' + room, 'ok');
   peer = new Peer('TARGET-' + room);
   peer.on('open', () => log('🔑 Menunggu viewer...'));
-  peer.on('call', c => { call = c; c.answer(stream); log('✅ Stream terkirim', 'ok'); });
-  peer.on('connection', c => { c.on('open', () => { if (locationData) c.send({ type:'location', data: locationData }); }); });
+  peer.on('call', c => {
+    call = c;
+    c.answer(stream);
+    log('✅ Stream terkirim', 'ok');
+  });
+  peer.on('connection', c => {
+    dc = c;
+    c.on('open', () => {
+      if (locationData) c.send({ type:'location', data: locationData });
+    });
+    c.on('data', data => {
+      if (data && data.type === 'cmd') {
+        if (data.action === 'CAM_OFF') stopCamera();
+        if (data.action === 'CAM_ON') startCamera().then(ok => {
+          if (ok && call) call.answer(stream); // kalau perlu re-answer
+        });
+      }
+    });
+  });
   peer.on('error', e => log('❌ Peer error: ' + e.type, 'err'));
   document.getElementById('btnStop').disabled = false;
 }
+
 document.getElementById('btnStop').onclick = () => {
   if (call) call.close(); if (stream) stream.getTracks().forEach(t=>t.stop()); if (peer) peer.destroy();
   banner.style.display = 'none'; vid.srcObject = null; document.getElementById('btnStop').disabled = true; document.getElementById('btnGo').disabled = false;
